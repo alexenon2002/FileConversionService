@@ -8,3 +8,6 @@ databaseChangeLog:
   - include:
       file: 003_fix_inbox_status_check.sql
       relativeToChangelogFile: true
+  - include:
+      file: 004_drop_duplicate_outbox_constraint.sql
+      relativeToChangelogFile: true

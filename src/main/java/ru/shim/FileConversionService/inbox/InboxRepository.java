@@ -48,6 +48,7 @@ public interface InboxRepository extends JpaRepository<InboxMessage, UUID> {
                 processed_at = CURRENT_TIMESTAMP,
                 lease_until = NULL
             WHERE event_id = :eventId
+            AND status = 'PROCESSING'
             """, nativeQuery = true)
     int markCompleted(@Param("eventId") UUID eventId);
 }
