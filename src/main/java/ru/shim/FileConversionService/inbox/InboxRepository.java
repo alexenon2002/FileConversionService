@@ -1,26 +1,27 @@
 package ru.shim.FileConversionService.inbox;
 
-import org.jspecify.annotations.NonNull;
-import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
-import ru.shim.FileConversionService.event.ConversionStatus;
 
-import java.time.OffsetDateTime;
 import java.util.List;
-import java.util.Map;
-import java.util.Optional;
 import java.util.UUID;
 
 @Repository
-public class InboxRepository {
+public interface InboxRepository extends JpaRepository<InboxMessage, UUID> {
 
-    private static final String INSERT_IF_ABSENT = """
-            INSERT INTO inbox_messages (event_id, payload, status)
-            VALUES (:eventId, CAST(:payload AS jsonb), 'RECEIVED')
+
+    @Modifying
+    @Query(value = """
+            INSERT INTO inbox_messages (event_id ,payload, status, received_at)
+            VALUES (:eventID, CAST(:payload AS jsonb),'RECEIVED', now())
             ON CONFLICT (event_id) DO NOTHING
-            """;
+            """, nativeQuery = true)
+    int insertIfAbsent(@Param("eventID") UUID eventID, @Param("payload") String payload);
 
-    private static final String CLAIM_NEXT = """
+    @Query(value = """
             WITH candidate AS (
                 SELECT event_id
                 FROM inbox_messages
@@ -32,66 +33,21 @@ public class InboxRepository {
             )
             UPDATE inbox_messages AS inbox
             SET status = 'PROCESSING',
-                started_at = CURRENT_TIMESTAMP,
-                lease_until = CURRENT_TIMESTAMP + INTERVAL '2 minutes'
+                started_at = COALESCE(inbox.started_at, CURRENT_TIMESTAMP),
+                lease_until = CURRENT_TIMESTAMP + make_interval(secs => :leaseSeconds)
             FROM candidate
             WHERE inbox.event_id = candidate.event_id
-            RETURNING inbox.event_id, inbox.payload, inbox.lease_until
-            """;
+            RETURNING inbox.event_id, inbox.payload
+            """, nativeQuery = true)
+    List<ClaimedMessage> claimNext(@Param("leaseSeconds") long leaseSeconds);
 
-    private final NamedParameterJdbcTemplate template;
-
-    public InboxRepository(NamedParameterJdbcTemplate template) {
-        this.template = template;
-    }
-
-    public boolean saveIfAbsent(UUID eventId, String payloadJson) {
-        Map<String, Object> parameters = Map.of(
-                "eventId", eventId,
-                "payload", payloadJson
-        );
-        int insertedRows = template.update(INSERT_IF_ABSENT, parameters);
-
-        return insertedRows == 1;
-    }
-
-    public Optional<ClaimedInboxMessage> claimNext() {
-        List<ClaimedInboxMessage> messages = template.query(CLAIM_NEXT, (rs, rowNum) -> {
-            UUID eventId = rs.getObject("event_id", UUID.class);
-            String payloadJson = rs.getString("payload");
-            OffsetDateTime leaseUntil = rs.getObject("lease_until", OffsetDateTime.class);
-            return new ClaimedInboxMessage(eventId, payloadJson, leaseUntil);
-        });
-        return messages.stream().findFirst();
-    }
-
-    private static final String MARK_FINISHED = """
+    @Modifying
+    @Query(value = """
             UPDATE inbox_messages
-            SET status = :status,
+            SET status = 'COMPLETED',
                 processed_at = CURRENT_TIMESTAMP,
                 lease_until = NULL
             WHERE event_id = :eventId
-              AND status = 'PROCESSING'
-              AND lease_until = :leaseUntil
-              AND lease_until > clock_timestamp()
-            """;
-
-    public boolean markFinished(
-            ClaimedInboxMessage claimed,
-            @NonNull ConversionStatus conversionStatus
-    ) {
-        String inboxStatus = switch (conversionStatus) {
-            case SUCCESS -> "COMPLETED";
-            case FAILED -> "FAILED";
-        };
-
-        Map<String, Object> parameters = Map.of(
-                "status", inboxStatus,
-                "eventId", claimed.eventId(),
-                "leaseUntil", claimed.leaseUntil()
-        );
-
-        int updatedRows = template.update(MARK_FINISHED, parameters);
-        return updatedRows == 1;
-    }
+            """, nativeQuery = true)
+    int markCompleted(@Param("eventId") UUID eventId);
 }

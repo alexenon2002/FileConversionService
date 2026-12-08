@@ -14,11 +14,10 @@ public class ConverterSelector {
     }
 
     public Converter select(FileType fileType) {
-        for (Converter converter : converters) {
-            if (converter.supports(fileType)) {
-                return converter;
-            }
-        }
-        throw new IllegalArgumentException("Нет конвертера для формата " + fileType);
+        return converters.stream()
+                .filter(converter -> converter.supports(fileType))
+                .findFirst()
+                .orElseThrow(()
+                        -> new UnsupportedFileTypeException("Нет конвертера для формата " + fileType));
     }
 }

@@ -1,45 +1,35 @@
 package ru.shim.FileConversionService.outbox;
 
-import org.springframework.beans.factory.annotation.Value;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
-import java.util.Optional;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
-
+@Slf4j
 @Component
+@RequiredArgsConstructor
 public class OutboxPublisher {
+
+    private static final String RESULT_TOPIC = "conversion-response";
 
     private final OutboxRepository outboxRepository;
     private final KafkaTemplate<String, String> kafkaTemplate;
-    private final String resultTopic;
 
-    public OutboxPublisher(
-            OutboxRepository outboxRepository,
-            KafkaTemplate<String, String> kafkaTemplate,
-            @Value("${app.kafka.result-topic}") String resultTopic
-    ) {
-        this.outboxRepository = outboxRepository;
-        this.kafkaTemplate = kafkaTemplate;
-        this.resultTopic = resultTopic;
-    }
-
-    public boolean publishNext()
-            throws InterruptedException, ExecutionException, TimeoutException {
-        Optional<ClaimedOutboxMessage> next = outboxRepository.claimNext();
-        if (next.isEmpty()) {
-            return false;
+    @Scheduled(fixedDelayString = "${app.outbox.poll-interval-ms:1000}")
+    public void publishPending() {
+        for (OutboxEvent event : outboxRepository.findPendingBatch(50)) {
+            try {
+                kafkaTemplate.send(RESULT_TOPIC, event.getRequestEventId().toString(), event.getPayload())
+                        .whenComplete((result, ex) -> {
+                            if (ex == null) {
+                                outboxRepository.markSent(event.getId());
+                            }
+                        });
+            } catch (Exception e) {
+                log.error("Не удалось отправить outbox event {}", event.getId(), e);
+                break;
+            }
         }
-
-        ClaimedOutboxMessage claimed = next.orElseThrow();
-        kafkaTemplate.send(
-                resultTopic,
-                claimed.eventId().toString(),
-                claimed.payloadJson()
-        ).get(30, TimeUnit.SECONDS);
-
-        return outboxRepository.markPublished(claimed);
     }
 }

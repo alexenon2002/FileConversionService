@@ -6,45 +6,49 @@ import io.minio.PutObjectArgs;
 import io.minio.errors.ErrorResponseException;
 import io.minio.errors.MinioException;
 import org.jspecify.annotations.NonNull;
-import org.springframework.stereotype.Component;
+import org.springframework.stereotype.Service;
+import ru.shim.FileConversionService.storage.exception.PermanentStorageException;
+import ru.shim.FileConversionService.storage.exception.TransientStorageException;
 
-import java.io.InputStream;
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
 
-@Component
+@Service
 public class MinioStorage {
+
     private final MinioClient minioClient;
 
     public MinioStorage(MinioClient minioClient) {
         this.minioClient = minioClient;
     }
 
-    public byte[] download(@NonNull StorageLocation location) throws Exception {
-        GetObjectArgs args = GetObjectArgs.builder()
+    public byte[] download(StorageLocation location) {
+        try (var stream = minioClient.getObject(GetObjectArgs.builder()
                 .bucket(location.bucket())
                 .object(location.key())
-                .build();
-        try (InputStream stream = minioClient.getObject(args)) {
+                .build())) {
             return stream.readAllBytes();
-        } catch (ErrorResponseException exception) {
-            if ("NoSuchKey".equals(exception.errorResponse().code())) {
-                throw new SourceFileNotFoundException(
-                        "Исходный файл не найден: " + location.key(),
-                        exception
-                );
+        } catch (ErrorResponseException e) {
+            String code = e.errorResponse().code();
+            if ("NoSuchKey".equals(code) || "NoSuchBucket".equals(code)) {
+                throw new PermanentStorageException("Файл или бакет не найден " + location, e);
             }
-            throw exception;
+            throw new TransientStorageException("Не удалось скачать " + location, e);
+        } catch (MinioException | IOException | IllegalStateException e) {
+            throw new TransientStorageException("Не удалось скачать " + location, e);
         }
     }
 
-    public void upload(@NonNull StorageLocation location, byte[] content, String contentType)
-            throws MinioException {
-        PutObjectArgs args = PutObjectArgs.builder()
-                .bucket(location.bucket())
-                .object(location.key())
-                .data(content, content.length)
-                .contentType(contentType)
-                .build();
-
-        minioClient.putObject(args);
+    public void upload(@NonNull StorageLocation location, byte @NonNull [] data, String contentType) {
+        try (var stream = new ByteArrayInputStream(data)) {
+            minioClient.putObject(PutObjectArgs.builder()
+                    .bucket(location.bucket())
+                    .object(location.key())
+                    .contentType(contentType)
+                    .stream(stream, (long) data.length, (long) -1)
+                    .build());
+        } catch (MinioException | IOException | IllegalStateException e) {
+            throw new TransientStorageException("Не удалось загрузить результат " + location, e);
+        }
     }
 }

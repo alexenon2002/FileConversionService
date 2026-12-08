@@ -1,26 +1,22 @@
 package ru.shim.FileConversionService.inbox;
 
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import lombok.NonNull;
+import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+@EnableScheduling
 @Component
-@ConditionalOnProperty(
-        prefix = "app.inbox",
-        name = "polling-enabled",
-        havingValue = "true",
-        matchIfMissing = true
-)
 public class InboxWorkerScheduler {
 
-    private final InboxWorker inboxWorker;
+    private final InboxWorker worker;
 
-    public InboxWorkerScheduler(InboxWorker inboxWorker) {
-        this.inboxWorker = inboxWorker;
+    public InboxWorkerScheduler(@NonNull InboxWorker worker) {
+        this.worker = worker;
     }
 
     @Scheduled(fixedDelayString = "${app.inbox.poll-delay:1s}")
-    public void poll() throws Exception {
-        inboxWorker.processNext();
+    public void poll() {
+        worker.processNext();
     }
 }

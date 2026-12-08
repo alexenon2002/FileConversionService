@@ -1,5 +1,4 @@
 package ru.shim.FileConversionService.event;
 
-public record ConversionError(String code,
-                              String message) {
+public record ConversionError(ErrorCode code, String message) {
 }

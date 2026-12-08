@@ -1,0 +1,10 @@
+databaseChangeLog:
+  - include:
+      file: 001_create_table_inbox_messages.sql
+      relativeToChangelogFile: true
+  - include:
+      file: 002_create_table_outbox_events.sql
+      relativeToChangelogFile: true
+  - include:
+      file: 003_fix_inbox_status_check.sql
+      relativeToChangelogFile: true

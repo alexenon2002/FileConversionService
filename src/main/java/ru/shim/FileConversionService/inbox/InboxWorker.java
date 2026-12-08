@@ -1,89 +1,105 @@
 package ru.shim.FileConversionService.inbox;
 
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.jetbrains.annotations.NotNull;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
+import ru.shim.FileConversionService.conversion.ConversionCompletionService;
 import ru.shim.FileConversionService.conversion.ConversionService;
-import ru.shim.FileConversionService.converter.InvalidSourceFileException;
 import ru.shim.FileConversionService.converter.UnsupportedFileTypeException;
-import ru.shim.FileConversionService.event.ConversionError;
-import ru.shim.FileConversionService.event.ConversionStatus;
-import ru.shim.FileConversionService.event.RequestConversionEvent;
-import ru.shim.FileConversionService.event.ResponseConversionEvent;
+import ru.shim.FileConversionService.event.*;
+import ru.shim.FileConversionService.storage.exception.PermanentStorageException;
+import ru.shim.FileConversionService.storage.exception.StorageException;
 import ru.shim.FileConversionService.storage.StorageLocation;
-import tools.jackson.databind.json.JsonMapper;
 
-import java.util.Optional;
+import java.time.Duration;
+import java.util.List;
 import java.util.UUID;
 
-import ru.shim.FileConversionService.storage.SourceFileNotFoundException;
-
+@Slf4j
 @Component
+@RequiredArgsConstructor
 public class InboxWorker {
 
-    private final InboxRepository inboxRepository;
-    private final JsonMapper jsonMapper;
-    private final ConversionService conversionService;
-    private final ConversionCompletionService completionService;
+    private static final String RESULT_BUCKET = "uploads";
+    private static final Duration LEASE = Duration.ofMinutes(5);
 
-    public InboxWorker(
-            InboxRepository inboxRepository,
-            JsonMapper jsonMapper,
-            ConversionService conversionService,
-            ConversionCompletionService completionService
-    ) {
-        this.inboxRepository = inboxRepository;
-        this.jsonMapper = jsonMapper;
-        this.conversionService = conversionService;
-        this.completionService = completionService;
+    private final InboxRepository inboxRepository;
+    private final ConversionService conversionService;
+    private final JsonMapper jsonMapper;
+    private final ConversionCompletionService conversionCompletionService;
+
+    @Transactional
+    public void processNext() {
+        List<ClaimedMessage> claims = inboxRepository.claimNext(LEASE.toSeconds());
+        if (claims.isEmpty()) {
+            return;
+        }
+        ClaimedMessage claimed = claims.getFirst();
+        log.info("Подтвержденное сообщение: eventId={}", claimed.getEventId());
+
+        try {
+            process(claimed);
+        } catch (Exception e) {
+            log.error("Временный сбой для {},повторная попытка будет предпринята после истечения lease expiry",
+                    claimed.getEventId(), e);
+        }
     }
 
-    public boolean processNext() throws Exception {
-        Optional<ClaimedInboxMessage> next = inboxRepository.claimNext();
-        if (next.isEmpty()) {
-            return false;
-        }
-
-        ClaimedInboxMessage claimed = next.orElseThrow();
-        RequestConversionEvent request =
-                jsonMapper.readValue(claimed.payloadJson(), RequestConversionEvent.class);
-
-        UUID resultEventId = UUID.randomUUID();
-        StorageLocation destination = new StorageLocation(
-                "uploads",
-                "results/" + claimed.eventId() + "/" + resultEventId + ".pdf"
-        );
-
-        ConversionError error = null;
+    @Transactional
+    public void process(ClaimedMessage claimed) throws Exception {
+        RequestConversionEvent request;
         try {
-            conversionService.convert(request.source(), destination);
-        } catch (UnsupportedFileTypeException
-                 | InvalidSourceFileException
-                 | SourceFileNotFoundException exception) {
-            String errorCode;
-            if (exception instanceof UnsupportedFileTypeException) {
-                errorCode = "UNSUPPORTED_FILE_TYPE";
-            } else if (exception instanceof SourceFileNotFoundException) {
-                errorCode = "SOURCE_FILE_NOT_FOUND";
-            } else {
-                errorCode = "INVALID_SOURCE_FILE";
-            }
-
-            error = new ConversionError(errorCode, exception.getMessage());
-
+            request = jsonMapper.readValue(claimed.getPayload(), RequestConversionEvent.class);
+        } catch (Exception parseError) {
+            log.error("Невозможно преобразовать payload для {}, пропускаем", claimed.getEventId(), parseError);
+            complete(claimed, null, new ConversionError(ErrorCode.INVALID_PAYLOAD, parseError.getMessage()));
+            return;
         }
 
-        boolean successful = error == null;
-        StorageLocation resultLocation = successful ? destination : null;
-        ConversionStatus status = successful ? ConversionStatus.SUCCESS : ConversionStatus.FAILED;
-
-        ResponseConversionEvent resultEvent = new ResponseConversionEvent(
-                resultEventId,
-                claimed.eventId(),
-                request.sagaId(),
-                resultLocation,
-                error,
-                status
+        StorageLocation destination = new StorageLocation(
+                RESULT_BUCKET,
+                "results/" + claimed.getEventId() + ".pdf"
         );
 
-        return completionService.finish(claimed, resultEvent);
+        try {
+            conversionService.convert(
+                    new StorageLocation(request.source().bucket(), request.source().key()),
+                    destination
+            );
+            complete(claimed, request, null);
+        } catch (UnsupportedFileTypeException e) {
+            complete(claimed, request,
+                    new ConversionError(ErrorCode.UNSUPPORTED_FILE_TYPE, e.getMessage()));
+        } catch (PermanentStorageException e) {
+            log.warn("Постоянная ошибка для {}: {}. Ретраи не выполняются.",
+                    claimed.getEventId(), e.getMessage());
+            complete(claimed, request,
+                    new ConversionError(ErrorCode.SOURCE_NOT_FOUND, e.getMessage()));
+        } catch (StorageException e) {
+            log.warn("Временный сбой при сохранении данных для {},повторная попытка будет предпринята после истечения lease expiry",
+                    claimed.getEventId(), e);
+            throw e;
+        } catch (Exception e) {
+            log.error("Не удалось выполнить преобразование для {}", claimed.getEventId(), e);
+            complete(claimed, request, new ConversionError(ErrorCode.INTERNAL_ERROR, e.getMessage()));
+        }
+    }
+
+    private void complete(@NotNull ClaimedMessage claimed,
+                          RequestConversionEvent request,
+                          ConversionError error) {
+        conversionCompletionService.finish(claimed,
+                new ResponseConversionEvent(
+                        UUID.randomUUID(),
+                        claimed.getEventId(),
+                        request == null ? null : request.sagaId(),
+                        error == null ? new StorageLocationDto(RESULT_BUCKET,
+                                "results/" + claimed.getEventId() + ".pdf") : null,
+                        error,
+                        error == null ? ConversionStatus.SUCCESS : ConversionStatus.FAILED
+                ));
     }
 }

@@ -1,87 +1,46 @@
 package ru.shim.FileConversionService.outbox;
 
-import org.jspecify.annotations.NonNull;
-import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
-import ru.shim.FileConversionService.event.ResponseConversionEvent;
+import org.springframework.transaction.annotation.Transactional;
 
-import java.time.OffsetDateTime;
 import java.util.List;
-import java.util.Map;
-import java.util.Optional;
 import java.util.UUID;
 
 @Repository
-public class OutboxRepository {
-    private final NamedParameterJdbcTemplate jdbcTemplate;
+public interface OutboxRepository extends JpaRepository<OutboxEvent, UUID> {
 
-    public OutboxRepository(final NamedParameterJdbcTemplate jdbcTemplate) {
-        this.jdbcTemplate = jdbcTemplate;
-    }
+    @Modifying
+    @Query(value = """
+            INSERT INTO outbox_events (id, request_event_id,payload, status, created_at)
+            VALUES (:id, :requestEventId, CAST(:payload AS jsonb),'PENDING', now())
+            ON CONFLICT (request_event_id) DO NOTHING
+            """, nativeQuery = true)
+    void insertIfAbsent(@Param("id") UUID id,
+                        @Param("requestEventId") UUID requestEventID,
+                        @Param("payload") String payload);
 
-    private static final String INSERT_RESULT = """
-            INSERT INTO outbox_messages (event_id, request_event_id, saga_id, payload)
-            VALUES (:eventId, :requestEventId, :sagaId, CAST(:payload AS jsonb))
-            """;
-
-    public void insert(@NonNull ResponseConversionEvent resultEvent, String payloadJson) {
-        Map<String, Object> parameters = Map.of(
-                "eventId", resultEvent.eventId(),
-                "requestEventId", resultEvent.requestEventId(),
-                "sagaId", resultEvent.sagaId(),
-                "payload", payloadJson
-        );
-        jdbcTemplate.update(INSERT_RESULT, parameters);
-    }
-
-    private static final String CLAIM_NEXT = """
-            WITH candidate AS (
-                SELECT event_id
-                FROM outbox_messages
+    @Query(value = """
+                SELECT * FROM outbox_events
                 WHERE status = 'PENDING'
-                   OR (status = 'PUBLISHING' AND lease_until <= CURRENT_TIMESTAMP)
-                ORDER BY created_at, event_id
-                LIMIT 1
+                ORDER BY created_at
+                LIMIT :limit
                 FOR UPDATE SKIP LOCKED
-            )
-            UPDATE outbox_messages AS outbox
-            SET status = 'PUBLISHING',
-                publishing_started_at = CURRENT_TIMESTAMP,
-                lease_until = CURRENT_TIMESTAMP + INTERVAL '2 minutes'
-            FROM candidate
-            WHERE outbox.event_id = candidate.event_id
-            RETURNING outbox.event_id, outbox.payload, outbox.lease_until
-            """;
+            """, nativeQuery = true)
+    List<OutboxEvent> findPendingBatch(@Param("limit") int limit);
 
-    public Optional<ClaimedOutboxMessage> claimNext() {
-        List<ClaimedOutboxMessage> messages = jdbcTemplate.query(CLAIM_NEXT, (rs, rowNum) ->
-                new ClaimedOutboxMessage(
-                        rs.getObject("event_id", UUID.class),
-                        rs.getString("payload"),
-                        rs.getObject("lease_until", OffsetDateTime.class)
-                )
-        );
-        return messages.stream().findFirst();
-    }
 
-    private static final String MARK_PUBLISHED = """
-            UPDATE outbox_messages
-            SET status = 'PUBLISHED',
-                published_at = CURRENT_TIMESTAMP,
-                lease_until = NULL
-            WHERE event_id = :eventId
-              AND status = 'PUBLISHING'
-              AND lease_until = :leaseUntil
-              AND lease_until > clock_timestamp()
-            """;
+    @Modifying
+    @Transactional
+    @Query(value = """
+            UPDATE outbox_events
+            SET status = 'SENT',
+                sent_at = CURRENT_TIMESTAMP
+            WHERE id = :id
+            """, nativeQuery = true)
+    void markSent(@Param("id") UUID id);
 
-    public boolean markPublished(@NonNull ClaimedOutboxMessage claimed) {
-        Map<String, Object> parameters = Map.of(
-                "eventId", claimed.eventId(),
-                "leaseUntil", claimed.leaseUntil()
-        );
-
-        int updatedRows = jdbcTemplate.update(MARK_PUBLISHED, parameters);
-        return updatedRows == 1;
-    }
 }
