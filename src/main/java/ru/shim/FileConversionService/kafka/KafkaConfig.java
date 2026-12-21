@@ -2,62 +2,56 @@ package ru.shim.FileConversionService.kafka;
 
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.common.TopicPartition;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Configuration;
-import org.springframework.kafka.config.ConcurrentKafkaListenerContainerFactory;
 import org.springframework.kafka.config.TopicBuilder;
-import org.springframework.kafka.core.ConsumerFactory;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.config.ContainerCustomizer;
+import org.springframework.kafka.listener.ConcurrentMessageListenerContainer;
 import org.springframework.kafka.listener.DeadLetterPublishingRecoverer;
 import org.springframework.kafka.listener.DefaultErrorHandler;
 import org.springframework.util.backoff.FixedBackOff;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
 
 @Configuration
 public class KafkaConfig {
 
     @Bean
-    public NewTopic toConvertTopic(
-            @Value("${app.kafka.topics.to-convert}") String topic) {
-        return TopicBuilder.name(topic).partitions(2).replicas(1).build();
+    public NewTopic toConvertTopic(KafkaTopicsProperties topicsProperties) {
+        return TopicBuilder.name(topicsProperties.toConvert()).partitions(2).replicas(1).build();
     }
 
     @Bean
-    public NewTopic convertedTopic(
-            @Value("${app.kafka.topics.converted}") String topic) {
-        return TopicBuilder.name(topic).partitions(2).replicas(1).build();
+    public NewTopic convertedTopic(KafkaTopicsProperties topicsProperties) {
+        return TopicBuilder.name(topicsProperties.converted()).partitions(2).replicas(1).build();
     }
 
     @Bean
-    public NewTopic toConvertDltTopic(
-            @Value("${app.kafka.topics.to-convert}") String topic) {
-        return TopicBuilder.name(topic + ".DLT").partitions(2).replicas(1).build();
+    public NewTopic toConvertDltTopic(KafkaTopicsProperties topicsProperties) {
+        return TopicBuilder.name(topicsProperties.toConvertDlq()).partitions(2).replicas(1).build();
     }
 
     @Bean
-    public NewTopic convertedDltTopic(
-            @Value("${app.kafka.topics.converted}") String topic) {
-        return TopicBuilder.name(topic + ".DLT").partitions(2).replicas(1).build();
+    public NewTopic convertedDltTopic(KafkaTopicsProperties topicsProperties) {
+        return TopicBuilder.name(topicsProperties.convertedDlq()).partitions(2).replicas(1).build();
     }
 
     @Bean
-    public DefaultErrorHandler kafkaErrorHandler(KafkaTemplate<String, String> kafkaTemplate) {
+    public DefaultErrorHandler kafkaErrorHandler(KafkaTemplate<String, String> kafkaTemplate,
+                                                 KafkaTopicsProperties topicsProperties) {
         DeadLetterPublishingRecoverer recoverer = new DeadLetterPublishingRecoverer(
                 kafkaTemplate,
-                (record, ex) -> new TopicPartition(record.topic() + ".DLT", record.partition()));
+                (record, ex) -> new TopicPartition(
+                        record.topic().equals(topicsProperties.toConvert())
+                                ? topicsProperties.toConvertDlq()
+                                : topicsProperties.convertedDlq(),
+                        record.partition()));
 
         return new DefaultErrorHandler(recoverer, new FixedBackOff(1000L, 2));
     }
 
     @Bean
-    public ConcurrentKafkaListenerContainerFactory<String, String> kafkaListenerContainerFactory(
-            ConsumerFactory<String, String> consumerFactory,
-            DefaultErrorHandler kafkaErrorHandler) {
-
-        ConcurrentKafkaListenerContainerFactory<String, String> factory =
-                new ConcurrentKafkaListenerContainerFactory<>();
-        factory.setConsumerFactory(consumerFactory);
-        factory.setCommonErrorHandler(kafkaErrorHandler);
-        return factory;
+    public ContainerCustomizer<String, String, ConcurrentMessageListenerContainer<String, String>>
+    containerCustomizer(DefaultErrorHandler kafkaErrorHandler) {
+        return container -> container.setCommonErrorHandler(kafkaErrorHandler);
     }
 }

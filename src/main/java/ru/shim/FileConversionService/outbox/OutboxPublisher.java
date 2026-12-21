@@ -21,7 +21,7 @@ public class OutboxPublisher {
     public void publishPending() {
         for (OutboxEvent event : outboxRepository.findPendingBatch(50)) {
             try {
-                kafkaTemplate.send(topicsProperties.getConverted(), event.getRequestEventId().toString(), event.getPayload())
+                kafkaTemplate.send(topicsProperties.converted(), event.getRequestEventId().toString(), event.getPayload())
                         .whenComplete((result, ex) -> {
                             if (ex == null) {
                                 outboxRepository.markSent(event.getId());
