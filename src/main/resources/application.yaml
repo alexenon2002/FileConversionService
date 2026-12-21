@@ -11,18 +11,14 @@ spring:
       group-id: file-conversion-service
       auto-offset-reset: earliest
       enable-auto-commit: false
-      key-deserializer: org.springframework.kafka.support.serializer.ErrorHandlingDeserializer
-      value-deserializer: org.springframework.kafka.support.serializer.ErrorHandlingDeserializer
-      properties:
-        spring.deserializer.key.delegate.class: org.apache.kafka.common.serialization.StringDeserializer
-        spring.deserializer.value.delegate.class: org.springframework.kafka.support.serializer.JsonDeserializer
-        spring.json.trusted.packages: ru.shim.FileConversionService
-        spring.json.value.default.type: ru.shim.FileConversionService.event.RequestConversionEvent
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
     listener:
       ack-mode: BATCH
     producer:
       acks: all
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
   task:
     scheduling:
       pool:
@@ -34,15 +30,17 @@ app:
     secret-key: ${MINIO_ROOT_PASSWORD:local_password}
   kafka:
     topics:
-      conversion-request: conversion-request
-      conversion-response: conversion-response
+      to-convert: to-convert
+      converted: converted
+      converted-dlq: converted.DLT
+      to-convert-dlq: to-convert.DLT
   inbox:
     poll-delay: 1s
   outbox:
     poll-interval-ms: 1000
-  eureka:
-    client:
-      service-url:
-        defaultZone: http://localhost:8761/eureka/
-  server:
-    port: 8081
+eureka:
+  client:
+    service-url:
+      defaultZone: http://localhost:8761/eureka/
+server:
+  port: 8081
