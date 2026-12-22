@@ -8,6 +8,7 @@ import org.springframework.kafka.config.ContainerCustomizer;
 import org.springframework.kafka.listener.ConcurrentMessageListenerContainer;
 import org.springframework.kafka.listener.DeadLetterPublishingRecoverer;
 import org.springframework.kafka.listener.DefaultErrorHandler;
+import org.springframework.util.backoff.ExponentialBackOff;
 import org.springframework.util.backoff.FixedBackOff;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -46,8 +47,15 @@ public class KafkaConfig {
                                 : topicsProperties.convertedDlq(),
                         record.partition()));
 
-        return new DefaultErrorHandler(recoverer, new FixedBackOff(1000L, 2));
+        ExponentialBackOff backOff = new ExponentialBackOff();
+        backOff.setInitialInterval(1000L);
+        backOff.setMultiplier(2.0);
+        backOff.setMaxInterval(10_000L);
+        backOff.setMaxElapsedTime(30_000L);
+
+        return new DefaultErrorHandler(recoverer, backOff);
     }
+
 
     @Bean
     public ContainerCustomizer<String, String, ConcurrentMessageListenerContainer<String, String>>

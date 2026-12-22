@@ -45,15 +45,5 @@ public class InboxConsumer {
         log.info(inserted == 1 ? "Сообщение inbox сохранено: eventId={}"
                 : "Повторная доставка сообщения проигнорирована: eventId={}", event.eventId());
     }
-
-    private void sendToDlt(String message) {
-        kafkaTemplate.send(topicsProperties.toConvertDlq(), message)
-                .whenComplete((result, ex) -> {
-                    if (ex != null) {
-                        log.error("Не удалось отправить сообщение в DLT {}: {}",
-                                topicsProperties.toConvertDlq(), message, ex);
-                    }
-                });
-    }
 }
 
