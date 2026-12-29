@@ -1,6 +1,6 @@
 package ru.shim.FileConversionService.inbox;
 
-import com.fasterxml.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.jetbrains.annotations.NotNull;
@@ -28,7 +28,7 @@ public class InboxWorker {
 
     private final InboxRepository inboxRepository;
     private final ConversionService conversionService;
-    private final JsonMapper jsonMapper;
+    private final ObjectMapper objectMapper;
     private final ConversionCompletionService conversionCompletionService;
 
     @Transactional
@@ -52,7 +52,7 @@ public class InboxWorker {
     public void process(ClaimedMessage claimed) throws Exception {
         RequestConversionEvent request;
         try {
-            request = jsonMapper.readValue(claimed.getPayload(), RequestConversionEvent.class);
+            request = objectMapper.readValue(claimed.getPayload(), RequestConversionEvent.class);
         } catch (Exception parseError) {
             log.error("Невозможно преобразовать payload для {}, пропускаем", claimed.getEventId(), parseError);
             complete(claimed, null, new ConversionError(ErrorCode.INVALID_PAYLOAD, parseError.getMessage()));
